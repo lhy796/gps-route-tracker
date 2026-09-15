@@ -1,312 +1,241 @@
+#define _POSIX_C_SOURCE 200809L
 #include <wiringPi.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdbool.h>
-#include <sys/stat.h>   //stat 구조체
-#include <fcntl.h>      //파일 생성
-#include <time.h>       //시스템 시간 확인
-#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
+#include <unistd.h>
 
+#define BUFFER_SIZE 1024
+#define BUTTON_PIN_0 0 /* GPIO17: shutdown */
+#define BUTTON_PIN_2 2 /* GPIO27: resume */
+#define BUTTON_PIN_3 3 /* GPIO22: pause */
+#define DEBOUNCE_TIME 200U
 
-#define BUFFER_SIZE 1024    //GPS
-
-#define BUTTON_PIN_0 0  // GPIO17 -> WiringPi 0
-#define BUTTON_PIN_2 2  // GPIO27 -> WiringPi 2
-#define BUTTON_PIN_3 3  // GPIO22 -> WiringPi 3
-#define DEBOUNCE_TIME 200
-
-volatile int paused = 0;
-
-/*======GPS=======*/
-void log_to_file(const char *sentence);
-int set_com_config(int fd, int baudrate, int databits, char parity, int stopbits);
-/*================*/
-
-/*======FILE======*/
-//bool file_check(char *file_name);
-//void file_creat(char *file_name);
-bool file_check();
-void file_creat();
-void file_name_mk();
-char file_time_buf[64];
-/*================*/
-
-/*=====FOLDER======*/
-//bool folder_exist_check(char *folder_name);
-//void folder_creat(char *folder_name);
-bool folder_exist_check();
-void folder_creat();
-void folder_mk();
-char folder_time_buf[64];
-/*=================*/
-
-/*====공통사용======*/
-void path_route();
-char path_route_str[200];
-/*================*/
-
-void pauseProgram(void) {
-    paused = 1;
-    printf("프로그램 일시정지\n");
+static volatile sig_atomic_t stopping = 0;
+static void stop_handler(int signal_number) {
+    (void)signal_number;
+    stopping = 1;
 }
 
-void resumeProgram(void) {
-    paused = 0;
-    printf("프로그램 재개\n");
+typedef struct {
+    char line[BUFFER_SIZE];
+    size_t length;
+    bool dropping;
+} NmeaParser;
+
+static int hex_value(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
 }
 
-int main(void)
-{
-    //=========GPS 코드===============//
-    int fd;
-    char buffer[BUFFER_SIZE];
-
-    fd = open("/dev/ttyACM0", O_RDWR | O_NOCTTY | O_NONBLOCK);
-    if(fd < 0) {
-        perror("open serial port");
-        return -1;
+/* Log complete GGA/RMC sentences only. Checksum validity is NOT a GPS fix. */
+static bool valid_sentence(const char *s, size_t n) {
+    if (n < 10 || s[0] != '$' || s[1] < 'A' || s[1] > 'Z' ||
+        s[2] < 'A' || s[2] > 'Z' || s[6] != ',' ||
+        (memcmp(s + 3, "GGA", 3) && memcmp(s + 3, "RMC", 3)) ||
+        s[n - 3] != '*') return false;
+    unsigned char checksum = 0;
+    for (size_t i = 1; i < n - 3; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 32 || c > 126 || c == '*' || c == '$') return false;
+        checksum ^= c;
     }
+    int a = hex_value((unsigned char)s[n - 2]);
+    int b = hex_value((unsigned char)s[n - 1]);
+    return a >= 0 && b >= 0 && checksum == (unsigned char)((a << 4) | b);
+}
 
-    if(set_com_config(fd, 9600, 8, 'N', 1) < 0) {
-        perror("set_com_config");
-        return -1;
+static int write_all(int fd, const char *data, size_t length) {
+    while (length) {
+        ssize_t n = write(fd, data, length);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { if (n == 0) errno = EIO; return -1; }
+        data += n;
+        length -= (size_t)n;
     }
-    //===================================//
-
-    bool flag= true;
-    folder_mk();    //폴더생성
-    file_name_mk(); //파일 생성
-
-    if (wiringPiSetup() == -1) {
-        printf("WiringPi 초기화 실패\n");
-        return 1;
-    }
-
-    pinMode(BUTTON_PIN_0, INPUT);
-    pinMode(BUTTON_PIN_2, INPUT);
-    pinMode(BUTTON_PIN_3, INPUT);
-
-    pullUpDnControl(BUTTON_PIN_0, PUD_UP);
-    pullUpDnControl(BUTTON_PIN_2, PUD_UP);
-    pullUpDnControl(BUTTON_PIN_3, PUD_UP);
-
-    // 이전 상태
-    int prev_0 = HIGH, prev_2 = HIGH, prev_3 = HIGH;
-
-    // 마지막 눌린 시간
-    unsigned long last_0 = 0;
-    unsigned long last_2 = 0;
-    unsigned long last_3 = 0;
-
-    printf("버튼 상태 확인 시작\n");
-
-    while (1) {
-
-        unsigned long now = millis();
-
-        int state_0 = digitalRead(BUTTON_PIN_0);
-        int state_2 = digitalRead(BUTTON_PIN_2);
-        int state_3 = digitalRead(BUTTON_PIN_3);
-
-        /* 빨강 버튼(라즈베리파이 종료) */
-        if (prev_0 == HIGH && state_0 == LOW) {
-            if (now - last_0 > DEBOUNCE_TIME) {
-                printf("빨강버튼 눌림\n");
-                last_0 = now;
-		system("sudo shutdown -h now");
-                return 0;
-            }
-        }
-
-        /* 초록 버튼(기록 재시작) */
-        if (prev_2 == HIGH && state_2 == LOW) {
-            if (now - last_2 > DEBOUNCE_TIME) {
-                printf("초록버튼 눌림\n");
-                last_2 = now;
-                flag= true;
-            }
-        }
-
-        /* 회색 버튼(기록 중지) */
-        if (prev_3 == HIGH && state_3 == LOW) {
-            if (now - last_3 > DEBOUNCE_TIME) {
-                printf("회색버튼 눌림\n");
-                last_3 = now;
-                flag= false;
-            }
-        }
-
-        // 이전 상태 저장
-        prev_0 = state_0;
-        prev_2 = state_2;
-        prev_3 = state_3;
-
-
-        //===========GPS==============//
-        if(flag){
-            int n = read(fd, buffer, sizeof(buffer)-1);
-            if(n > 0) {
-                buffer[n] = '\0';
-
-                // GPGGA 문장 기록
-                char *gga = strstr(buffer, "$GPGGA");
-                if(gga) {
-                    log_to_file(gga);
-                }
-
-                // GPRMC 문장 기록
-                char *rmc = strstr(buffer, "$GPRMC");
-                if(rmc) {
-                    log_to_file(rmc);
-                }
-
-            } 
-            else if(n == 0) {
-                sleep(1); // GPS는 1Hz 업데이트 → 1초 대기
-            } 
-            else {
-                perror("read error");
-                break;
-            }
-        }
-        //==========================//
-
-
-        //delay(10); // 짧은 루프 (권장)
-    }
-
     return 0;
 }
 
-int set_com_config(int fd, int baudrate, int databits, char parity, int stopbits) {
-    struct termios newtio;
-    memset(&newtio, 0, sizeof(newtio));
-
-    cfsetispeed(&newtio, B9600);
-    cfsetospeed(&newtio, B9600);
-
-    newtio.c_cflag |= CLOCAL | CREAD;
-    newtio.c_cflag &= ~CSIZE;
-
-    switch(databits) {
-        case 7: newtio.c_cflag |= CS7; break;
-        case 8: newtio.c_cflag |= CS8; break;
-        default: return -1;
+static int consume(NmeaParser *parser, const char *data, size_t length, int output) {
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = (unsigned char)data[i];
+        if (c == '\n') {
+            size_t n = parser->length;
+            if (n && parser->line[n - 1] == '\r') --n;
+            if (!parser->dropping && valid_sentence(parser->line, n)) {
+                parser->line[n++] = '\n';
+                if (write_all(output, parser->line, n) < 0) return -1;
+            }
+            parser->length = 0;
+            parser->dropping = false;
+        } else if (!parser->dropping) {
+            if (parser->length == sizeof(parser->line) - 1) {
+                parser->dropping = true; /* Discard entire oversized line. */
+            } else {
+                parser->line[parser->length++] = (char)c;
+            }
+        }
     }
-
-    switch(parity) {
-        case 'N': newtio.c_cflag &= ~PARENB; break;
-        case 'O': newtio.c_cflag |= (PARENB | PARODD); break;
-        case 'E': newtio.c_cflag |= PARENB; newtio.c_cflag &= ~PARODD; break;
-        default: return -1;
-    }
-
-    if(stopbits == 1) newtio.c_cflag &= ~CSTOPB;
-    else if(stopbits == 2) newtio.c_cflag |= CSTOPB;
-
-    newtio.c_iflag = IGNPAR;
-    newtio.c_oflag = 0;
-    newtio.c_lflag = 0;
-
-    tcflush(fd, TCIFLUSH);
-    tcsetattr(fd, TCSANOW, &newtio);
-
     return 0;
 }
 
-void log_to_file(const char *sentence) {
-    printf("기록\n");
-    FILE *fp = fopen(path_route_str, "a");  // append 모드
-    if (fp == NULL) {
-        perror("txt 열기 실패");
-        return;
+/* Resolve directories through descriptors; never follow a substituted symlink. */
+static int private_directory(int parent, const char *name) {
+    if (mkdirat(parent, name, 0700) < 0 && errno != EEXIST) return -1;
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+        int saved = errno; close(fd); errno = saved; return -1;
     }
-    fprintf(fp, "%s\n", sentence);
-    fclose(fp);
-}
-
-
-/*파일 존재 유무 확인*/
-bool file_check(){
-    struct stat buffer;
-    return (stat(path_route_str, &buffer)==0);
-}
-
-/*파일 생성 create*/
-void file_creat(){
-    int fd= creat(path_route_str, 0666);    //0644 == rwx,r,r
-    
-    if(fd== -1){
-        perror("file_create");
-        return;
+    if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
+        close(fd); errno = EACCES; return -1;
     }
-
-    close(fd);
+    return fd;
 }
 
-/*파일명 반환*/
-void file_name_mk(){
-    //땜빵용 로직 변경 필수 "./%Y%m%d/%Y%m%d_%H%M%S.txt"해당 경로 변경하면 될 듯
-    folder_mk();
-    //============================
-
-    //char file_time_buf[64];
-    time_t now = time(NULL);        // 현재 시간
-    struct tm *t = localtime(&now); // 구조체로 변환
-    //struct tm *t2 = localtime(&now); // 구조체로 변환
-
-    // 시스템 시간을 문자열로 변환해서 file_time_buf 저장
-    //strftime(file_time_buf, sizeof(file_time_buf), "./%Y%m%d", t2);
-    strftime(file_time_buf, sizeof(file_time_buf), "%Y%m%d_%H%M%S.txt", t);
-    path_route();
-
-    // 파일 존재 여부 확인
-    if (file_check()) {
-        printf("이미 존재하는 파일: %s\n", file_time_buf);
-    } else {
-        printf("새 파일 이름: %s\n", file_time_buf);
-        file_creat();
+static int create_log(void) {
+    time_t now = time(NULL);
+    struct tm local;
+    char day[16], stamp[32], name[80];
+    if (now == (time_t)-1 || !localtime_r(&now, &local) ||
+        !strftime(day, sizeof(day), "%Y%m%d", &local) ||
+        !strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local)) {
+        errno = EINVAL; return -1;
     }
-
-    //file_check(char *file_time_buf);
-}
-
-void folder_mk(){
-    //char folder_time_buf[64];
-    time_t now = time(NULL);        // 현재 시간
-    struct tm *t = localtime(&now); // 구조체로 변환
-
-    strftime(folder_time_buf, sizeof(folder_time_buf), "./%Y%m%d", t);
-
-
-    // 파일 존재 여부 확인
-    if (folder_exist_check()) {
-        printf("이미 존재하는 폴더: %s\n", folder_time_buf);
-    } else {
-        printf("새 폴더 이름: %s\n", folder_time_buf);
-        folder_creat();
+    int root = private_directory(AT_FDCWD, "gps-logs");
+    if (root < 0) return -1;
+    int dir = private_directory(root, day);
+    int saved = errno;
+    close(root);
+    if (dir < 0) { errno = saved; return -1; }
+    int fd = -1;
+    for (unsigned int i = 0; i < 100; ++i) {
+        int count = snprintf(name, sizeof(name), "%s_%ld_%u.nmea", stamp, (long)getpid(), i);
+        if (count < 0 || (size_t)count >= sizeof(name)) { errno = ENAMETOOLONG; break; }
+        fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0 || errno != EEXIST) break;
     }
+    saved = errno;
+    close(dir);
+    errno = saved;
+    if (fd >= 0) printf("기록 파일: gps-logs/%s/%s\n", day, name);
+    return fd;
 }
 
-bool folder_exist_check(){
-    struct stat buffer;
-    return (stat(folder_time_buf, &buffer)==0);
+static int set_com_config(int fd) {
+    struct termios config;
+    if (tcgetattr(fd, &config) < 0) return -1;
+    config.c_iflag = IGNPAR;
+    config.c_oflag = 0;
+    config.c_lflag = 0;
+    config.c_cflag = CS8 | CLOCAL | CREAD;
+    config.c_cc[VMIN] = 0;
+    config.c_cc[VTIME] = 0;
+    if (cfsetispeed(&config, B9600) < 0 || cfsetospeed(&config, B9600) < 0 ||
+        tcsetattr(fd, TCSANOW, &config) < 0 || tcflush(fd, TCIFLUSH) < 0) return -1;
+    return 0;
 }
 
-void folder_creat(){
-    int fd= mkdir(folder_time_buf, 0755);    //0644 == rwx,r,r
-    
-    if(fd== -1){
-        perror("folder_create");
-        return;
+static int shutdown_machine(void) {
+    /* No shell, no PATH lookup, no interactive password prompt. */
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        char *const args[] = {"sudo", "-n", "/sbin/shutdown", "-h", "now", NULL};
+        char *const environment[] = {"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", NULL};
+        execve("/usr/bin/sudo", args, environment);
+        _exit(127);
     }
+    int status;
+    while (waitpid(pid, &status, 0) < 0) { if (errno != EINTR) return -1; }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) { errno = EPERM; return -1; }
+    return 0;
 }
 
-void path_route(){
-    memset(path_route_str,0,200);
-    snprintf(path_route_str, sizeof(path_route_str), "%s/%s", folder_time_buf, file_time_buf);
-    printf("결과: %s\n", path_route_str);
+int main(int argc, char **argv) {
+    if (argc > 2) { fprintf(stderr, "사용법: %s [GPS 장치 경로]\n", argv[0]); return EXIT_FAILURE; }
+    struct sigaction action = {0};
+    action.sa_handler = stop_handler;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, NULL) < 0 || sigaction(SIGTERM, &action, NULL) < 0) {
+        perror("sigaction"); return EXIT_FAILURE;
+    }
+    int serial = -1, output = -1, result = EXIT_FAILURE;
+    bool recording = true, shutdown_requested = false;
+    NmeaParser parser = {0};
+    serial = open(argc == 2 ? argv[1] : "/dev/ttyACM0", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (serial < 0) { perror("GPS 장치 열기"); goto cleanup; }
+    if (set_com_config(serial) < 0) { perror("GPS 9600 8N1 설정"); goto cleanup; }
+    if (wiringPiSetup() == -1) { fprintf(stderr, "WiringPi 초기화 실패\n"); goto cleanup; }
+    output = create_log();
+    if (output < 0) { perror("안전한 로그 생성"); goto cleanup; }
+    const int pins[] = {BUTTON_PIN_0, BUTTON_PIN_2, BUTTON_PIN_3};
+    int stable[3], candidate[3];
+    uint32_t changed[3];
+    for (size_t i = 0; i < 3; ++i) {
+        pinMode(pins[i], INPUT); pullUpDnControl(pins[i], PUD_UP);
+        stable[i] = candidate[i] = digitalRead(pins[i]);
+        changed[i] = (uint32_t)millis();
+    }
+    result = EXIT_SUCCESS;
+    while (!stopping) {
+        uint32_t now = (uint32_t)millis();
+        for (size_t i = 0; i < 3; ++i) {
+            int state = digitalRead(pins[i]);
+            if (state != candidate[i]) { candidate[i] = state; changed[i] = now; }
+            if (state == stable[i] || (uint32_t)(now - changed[i]) < DEBOUNCE_TIME) continue;
+            stable[i] = state;
+            if (state != LOW) continue;
+            if (i == 0) { shutdown_requested = true; stopping = 1; break; }
+            /* Discard queued/partial data at both pause and resume boundaries. */
+            memset(&parser, 0, sizeof(parser));
+            if (tcflush(serial, TCIFLUSH) < 0) { perror("GPS 입력 비우기"); result = EXIT_FAILURE; stopping = 1; break; }
+            recording = i == 1;
+            if (!recording && fsync(output) < 0) { perror("기록 동기화"); result = EXIT_FAILURE; stopping = 1; break; }
+            printf("%s\n", recording ? "기록 재개" : "기록 일시정지");
+        }
+        if (stopping) break;
+        struct pollfd event = {.fd = serial, .events = POLLIN};
+        int ready = poll(&event, 1, 0);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0 || (event.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            fprintf(stderr, "GPS 연결 오류: 장치와 케이블을 확인하세요.\n"); result = EXIT_FAILURE; break;
+        }
+        if (event.revents & POLLIN) {
+            char buffer[BUFFER_SIZE];
+            ssize_t count = read(serial, buffer, sizeof(buffer));
+            if (count > 0) {
+                /* Drain serial input even while paused; do not save stale points. */
+                if (recording && consume(&parser, buffer, (size_t)count, output) < 0) {
+                    perror("GPS 로그 쓰기"); result = EXIT_FAILURE; break;
+                }
+            } else if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                perror("GPS 읽기"); result = EXIT_FAILURE; break;
+            }
+        }
+        delay(10); /* Bounded CPU use, including pause and no-data states. */
+    }
+cleanup:
+    if (output >= 0) {
+        if (fsync(output) < 0) { perror("로그 동기화"); result = EXIT_FAILURE; }
+        if (close(output) < 0) { perror("로그 닫기"); result = EXIT_FAILURE; }
+    }
+    if (serial >= 0 && close(serial) < 0) { perror("GPS 닫기"); result = EXIT_FAILURE; }
+    if (shutdown_requested && result == EXIT_SUCCESS && shutdown_machine() < 0) {
+        perror("종료 요청 실패: sudo 비대화형 권한과 종료 명령 경로 확인"); result = EXIT_FAILURE;
+    }
+    return result;
 }
-
