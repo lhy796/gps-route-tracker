@@ -12,6 +12,148 @@
 
 실제 산책로를 조사한 경로가 아닙니다. 브라우저 위치 권한을 요청하지 않습니다. 이 단계의 경로 상태는 메모리에만 있으며 새로고침하면 초기화됩니다. 백그라운드 탭에서는 재생을 멈춥니다. 재생 배속은 가상 시간의 흐름을 바꾸고 보행 속도 자체는 1.4 m/s로 유지합니다.
 
+## 프로젝트 구상도
+
+### 현재 구조 — 가상 GPS 웹 지도
+
+Python 서버가 웹 파일과 예시 좌표를 제공하고, **브라우저가 이동 위치와 거리를 계산**합니다. 서버에서 실제 GPS 데이터를 읽는 구조는 아직 아닙니다.
+
+```mermaid
+flowchart LR
+    subgraph Host["Mac 또는 Raspberry Pi 4"]
+        Server["Python 서버 · server.py"]
+        Route["가상 경로 좌표 · /api/route"]
+        Assets["HTML / CSS / JavaScript"]
+        Health["상태 확인 · /api/health"]
+        Server --> Route
+        Server --> Assets
+        Server --> Health
+    end
+    subgraph Client["컴퓨터 또는 휴대폰 브라우저"]
+        Simulation["simulation.mjs · 위치와 거리 계산"]
+        View["app.js + Leaflet · 지도와 재생 조작"]
+        Diagnostics["진단 JSON 다운로드"]
+        Simulation --> View
+        View --> Diagnostics
+    end
+    Assets --> View
+    Route --> Simulation
+    CDN["unpkg.com · Leaflet 라이브러리"] --> View
+    OSM["OpenStreetMap · 지도 배경"] --> View
+```
+
+브라우저 탭마다 재생 상태가 독립적이며, 새로고침하면 초기화됩니다. 서버 접근 기록은 `logs/server.log`, 화면의 재생·오류 기록은 다운로드한 진단 JSON에서 확인합니다.
+
+### 다음 단계 — 실제 이동 경로 기록기 구상
+
+아래는 **향후 구현할 구조**입니다. USB GPS 연결과 데이터 저장 기능은 아직 구현하지 않았습니다.
+
+```mermaid
+flowchart LR
+    GPS["USB GPS"] -->|"위치 데이터"| Reader
+    subgraph Pi["Raspberry Pi 4 · 8GB"]
+        Reader["GPS 수신 모듈"] --> Validate["수신 상태와 좌표 검증"]
+        Validate --> API["현재 위치 API"]
+        Validate --> DB[("SQLite · 시각과 경로 저장")]
+        DB --> History["날짜별 경로 조회 API"]
+    end
+    API --> Browser["웹 지도 · 현재 위치와 기록 조회"]
+    History --> Browser
+    Camera["선택 확장: Jetson Nano + 카메라"] -.->|"사진과 촬영 시각"| DB
+```
+
+| 단계 | 목표 | 완료 기준 | 현재 상태 |
+|---|---|---|---|
+| 1 | 가상 GPS 지도 | 이동·일시정지·초기화·완료 표시 | Mac에서 확인 완료 |
+| 2 | 라즈베리파이에서 웹 실행 | 같은 네트워크의 다른 기기에서 지도 접속 | 실기 확인 예정 |
+| 3 | USB GPS 수신 | 실제 좌표 표시, 미수신·연결 끊김 구분 | 예정 |
+| 4 | 이동 기록 저장 | 재시작 후에도 날짜별 경로 조회 | 예정 |
+| 5 | 사진과 위치 연결 | 지도에서 촬영 위치와 사진 조회 | 선택 확장 |
+
+## CI/CD 구상
+
+**CI(지속적 통합)**는 코드를 올릴 때 자동으로 검사하는 과정이고, **CD(지속적 전달·배포)**는 검증한 코드를 실행 장치에 반영하는 과정입니다.
+
+**현재는 GitHub 코드 저장과 로컬 검증만 구성되어 있습니다.** GitHub Actions 워크플로, 자동 배포, 라즈베리파이 서비스 등록은 아직 없습니다. 아래 흐름은 앞으로 적용할 계획이며, 저장소에 푸시하는 것만으로 라즈베리파이가 업데이트되지는 않습니다.
+
+```mermaid
+flowchart TD
+    Edit["로컬에서 기능 수정"] --> Push["작업 브랜치에 커밋과 푸시"]
+    Push --> PR["Pull Request 생성"]
+    PR --> CI["예정: GitHub Actions에서 자동 검사"]
+    CI --> Python["Python 문법 검사"]
+    CI --> Node["가상 GPS 계산 테스트"]
+    CI --> HTTP["서버 시작과 API 응답 검사"]
+    Python --> Result{"모든 검사 통과?"}
+    Node --> Result
+    HTTP --> Result
+    Result -->|"실패"| Fix["실패 로그 확인 후 수정"]
+    Fix --> Push
+    Result -->|"통과"| Review["변경 내용 확인 후 main 병합"]
+    Review --> Deploy["초기 운영: Pi에서 수동 업데이트"]
+    Deploy --> Check["서버 재시작 후 health와 지도 확인"]
+    Check -->|"정상"| Done["업데이트 완료"]
+    Check -->|"오류"| Rollback["이전 정상 버전으로 복구"]
+```
+
+### CI에서 확인할 항목
+
+| 검사 | 실행 방법 | 검증 범위 |
+|---|---|---|
+| Python 문법 | `python3 -m py_compile server.py` | 서버 코드의 문법 오류 |
+| 가상 GPS 계산 | `node --test tests/simulation.test.mjs` | 거리 계산, 구간 이동, 완료, 초기화, 잘못된 입력 |
+| 서버 응답 | 서버 실행 후 `/api/health`, `/api/route` 요청 | HTTP 200, 상태 값과 좌표 형식 — 자동 검사 추가 예정 |
+| 지도 화면 | 브라우저에서 재생·일시정지·초기화 확인 | 현재는 수동 확인, 이후 브라우저 자동 검사 검토 |
+
+Node.js는 계산 테스트에만 필요하고, 앱 서버는 Python으로 실행합니다. CI가 통과해도 USB GPS 수신과 Pi에서의 동작은 실제 장비에서 별도로 확인해야 합니다.
+
+### CD 초기 운영 — 라즈베리파이에서 수동 업데이트
+
+먼저 Pi에 이 비공개 저장소를 읽을 수 있는 GitHub 인증을 설정하고, 기존 파일 복사 폴더가 아닌 **Git으로 복제한 폴더**를 준비해야 합니다. SSH 인증을 설정한 Pi에서 최초 한 번 실행합니다.
+
+```sh
+cd ~
+git clone git@github.com:lhy796/gps-route-tracker.git
+cd gps-route-tracker
+```
+
+`~/gps-route-tracker`가 이미 있다면 덮어쓰지 말고 기존 폴더가 이 저장소의 복제본인지 확인하거나 다른 이름으로 복제하세요. 다음 명령은 변경 사항이 없는 `main` 브랜치의 복제본에서 실행하는 수동 배포 절차입니다.
+
+1. 실행 중인 서버를 `Ctrl+C`로 종료합니다.
+2. 현재 커밋을 기록한 뒤 코드를 업데이트합니다.
+
+   ```sh
+   cd ~/gps-route-tracker
+   git status --short
+   git switch main
+   git rev-parse HEAD
+   git pull --ff-only origin main
+   python3 -m py_compile server.py
+   python3 server.py --host 0.0.0.0
+   ```
+
+   `git status --short`에 변경 파일이 나오면 먼저 보관하거나 커밋하세요. 업데이트나 검사가 실패하면 다음 명령으로 넘어가지 말고 오류를 해결합니다.
+
+3. 다른 터미널에서 확인하고, 브라우저에서도 지도 동작을 점검합니다.
+
+   ```sh
+   curl -i http://127.0.0.1:8000/api/health
+   tail -n 80 logs/server.log
+   ```
+
+4. 새 버전에 문제가 있으면 서버를 종료하고, 기록해 둔 이전 커밋으로 임시 복구합니다. 아래 `PREVIOUS_COMMIT`을 실제 커밋 해시로 바꾸세요.
+
+   ```sh
+   git switch --detach PREVIOUS_COMMIT
+   python3 server.py --host 0.0.0.0
+   ```
+
+   수정된 버전을 받을 때는 서버 종료 후 `git switch main`과 업데이트 절차를 다시 실행합니다. 이 복구 절차는 현재 코드에 대한 것이며, 향후 DB 구조를 변경할 때는 데이터 백업과 복구 계획도 필요합니다.
+
+### 자동 배포 확장 조건
+
+Pi의 수동 실행과 GPS 수신이 안정화된 다음, 서비스 자동 시작·재시작과 CI 통과 버전 배포를 구성합니다. 그때 Pi에 접근할 네트워크 경로, 배포 인증, 배포 후 상태 확인, 실패 시 복구 절차를 함께 설정합니다. 배포 인증 정보는 저장소 코드에 넣지 않습니다.
+
 ## 1. 준비 확인
 
 Python 3.9 이상과 최신 브라우저가 필요합니다. 별도 pip/npm 설치는 없습니다. 브라우저가 Leaflet과 지도 배경을 내려받으므로 인터넷 연결이 필요합니다.
