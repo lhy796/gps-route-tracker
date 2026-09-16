@@ -3,3 +3,4 @@ logs/
 .DS_Store
 gps-logs/
 referenceCode/gps-demo
+data/

@@ -44,3 +44,44 @@ export class Simulation {
       trail: [...this.points.slice(0, index), position] };
   }
 }
+
+// Recording playback uses measured points; missing intervals never become lines.
+export class RecordingReplay {
+  constructor(route) {
+    if (!Array.isArray(route.samples) || route.samples.length < 2) throw new Error('GPS 기록이 부족합니다.');
+    this.samples = route.samples;
+    this.points = route.samples.map(s => s.slice(1));
+    this.breaks = new Set(route.breaks);
+    this.times = [0]; this.distances = [0]; this.segments = [[]];
+    for (let i = 0; i < this.samples.length; i++) {
+      if (i > 0) {
+        const gap = this.breaks.has(i);
+        this.times.push(this.times[i-1] + (gap ? 1 : this.samples[i][0] - this.samples[i-1][0]));
+        this.distances.push(this.distances[i-1] + (gap ? 0 : distanceMeters(this.points[i-1], this.points[i])));
+        if (gap) this.segments.push([]);
+      }
+      this.segments.at(-1).push(this.points[i]);
+    }
+    this.total = this.distances.at(-1);
+    this.duration = this.times.at(-1);
+    this.reset();
+  }
+  reset() { this.elapsed = 0; }
+  advance(seconds) { this.elapsed = Math.min(this.duration, this.elapsed + Math.max(0, seconds)); }
+  seek(fraction) { this.elapsed = this.duration * Math.min(1, Math.max(0, fraction)); }
+  snapshot() {
+    let low = 0, high = this.times.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (this.times[mid] <= this.elapsed) low = mid + 1; else high = mid;
+    }
+    const i = Math.max(0, low - 1), trail = [[]];
+    for (let k = 0; k <= i; k++) {
+      if (k > 0 && this.breaks.has(k)) trail.push([]);
+      trail.at(-1).push(this.points[k]);
+    }
+    return { position: this.points[i], distance: this.distances[i], elapsed: this.elapsed,
+      progress: this.elapsed / this.duration, completed: this.elapsed >= this.duration,
+      timestamp: this.samples[i][0], index: i, trail };
+  }
+}

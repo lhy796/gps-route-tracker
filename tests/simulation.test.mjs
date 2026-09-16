@@ -32,3 +32,17 @@ test('duplicate starting point is safe; malformed routes rejected', () => {
   assert.throws(() => new Simulation({ coordinates: [[91, 0], [0, 0]], speed_mps: 1 }));
   assert.throws(() => sim.advance(-1));
 });
+
+test('recorded replay skips gaps without adding connecting distance', async () => {
+  const { RecordingReplay } = await import('../public/simulation.mjs');
+  const replay = new RecordingReplay({samples:[[100,0,0],[101,0,0.001],[1000,1,1],[1001,1,1.001]],breaks:[0,2]});
+  assert.equal(replay.duration,3);
+  replay.seek(2/3);
+  const s=replay.snapshot();
+  assert.equal(s.timestamp,1000);
+  assert.equal(s.trail.length,2);
+  assert.ok(s.distance<120);
+  replay.seek(1);
+  assert.equal(replay.snapshot().completed,true);
+  assert.ok(replay.total<230);
+});
