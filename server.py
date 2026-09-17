@@ -3,6 +3,8 @@
 import argparse
 import json
 import logging
+import threading
+from recording_store import RecordingStore
 from logging.handlers import RotatingFileHandler
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,9 +30,7 @@ ROUTE = {
 }
 
 
-RECORDINGS_FILE = ROOT / "data" / "recordings.json"
-RECORDINGS = json.loads(RECORDINGS_FILE.read_text(encoding="utf-8")) if RECORDINGS_FILE.exists() else []
-
+STORE = RecordingStore(ROOT)
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
@@ -39,15 +39,18 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/api/health":
-            return self.send_json({"status": "ok", "mode": "recording" if RECORDINGS else "simulation", "version": "1.1.0"})
+            return self.send_json({"status": "ok", "mode": "recording" if self.server.recordings_allowed and STORE.listing() else "simulation", "version": "1.1.0"})
         if path == "/api/recordings":
-            return self.send_json([{"id": str(i), "name": t["name"], "points": len(t["samples"])} for i, t in enumerate(RECORDINGS)])
+            return self.send_json(STORE.listing() if self.server.recordings_allowed else [])
         if path == "/api/route":
             selected = parse_qs(urlsplit(self.path).query).get("recording", [None])[0]
             if selected is not None:
-                if not selected.isdigit() or len(selected) > 6 or int(selected) >= len(RECORDINGS):
+                if not self.server.recordings_allowed:
+                    return self.send_error(403)
+                track = STORE.get(selected)
+                if track is None:
                     return self.send_error(404)
-                return self.send_json(RECORDINGS[int(selected)])
+                return self.send_json(track)
             return self.send_json(ROUTE)
         # Serve only the app's explicit assets, never project files or logs.
         if path not in ("/", "/index.html", "/style.css", "/app.js", "/simulation.mjs", "/favicon.svg"):
@@ -84,7 +87,8 @@ def main():
     parser.add_argument("--allow-recordings-lan", action="store_true",
                         help="신뢰하는 LAN에서 개인 GPS 기록 공유를 명시적으로 허용")
     args = parser.parse_args()
-    if RECORDINGS and args.host not in ("127.0.0.1", "localhost", "::1") and not args.allow_recordings_lan:
+    STORE.refresh()
+    if STORE.listing() and args.host not in ("127.0.0.1", "localhost", "::1") and not args.allow_recordings_lan:
         parser.error("기록을 LAN에 제공하려면 --allow-recordings-lan을 명시하세요. 또는 SSH 터널을 사용하세요.")
     (ROOT / "logs").mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
@@ -96,13 +100,18 @@ def main():
     except OSError:
         logging.exception("서버 시작 실패. 주소와 포트 사용 여부를 확인하세요.")
         return 1
+    server.recordings_allowed = args.host in ("127.0.0.1", "localhost", "::1") or args.allow_recordings_lan
+    stop = threading.Event()
+    watcher = threading.Thread(target=STORE.watch, args=(stop,), daemon=True)
+    watcher.start()
     logging.info("GPS demo: http://%s:%s · mode=%s · stop=Ctrl+C", args.host, args.port,
-                 "recording" if RECORDINGS else "simulation")
+                 "recording" if STORE.listing() else "simulation")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         logging.info("서버 종료")
     finally:
+        stop.set()
         server.server_close()
     return 0
 

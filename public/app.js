@@ -2,7 +2,7 @@ import { Simulation, RecordingReplay } from './simulation.mjs';
 const $ = id => document.getElementById(id);
 const logs = [];
 let sim, map, marker, trail, planned, start, tiles, route, running = false, lastFrame = 0, lastPaint = 0;
-let requestId = 0;
+let requestId = 0, loadedId = null, loadingRoute = false, catalog = [];
 function log(event, data = {}) { logs.push({time:new Date().toISOString(), event, ...data}); if(logs.length>250)logs.shift(); }
 function fail(message) { $('error').textContent=message; $('error').hidden=false; log('error',{message}); }
 window.addEventListener('error', e => log('browser_error',{message:e.message}));
@@ -39,8 +39,9 @@ function frame(now) {
   if(now-lastPaint>=200){paint();lastPaint=now;}
   requestAnimationFrame(frame);
 }
-async function loadRoute(id) {
-  const ticket=++requestId; running=false;
+async function loadRoute(id, preserve = false) {
+  const saved = preserve && sim ? {elapsed:sim.elapsed, running, speed:$('speed').value, follow:$('follow').checked} : null;
+  const ticket=++requestId; running=false; loadingRoute=true;
   for(const name of ['toggle','reset','fit','seek'])$(name).disabled=true;
   $('status').textContent='기록 불러오는 중';
   try {
@@ -60,7 +61,7 @@ async function loadRoute(id) {
     trail=L.polyline([],{color:'#147d63',weight:4}).addTo(map);
     start=L.circleMarker(sim.points[0],{radius:5,color:'#176b57',fillOpacity:1}).addTo(map).bindTooltip('기록 시작');
     marker=L.marker(sim.points[0],{icon:L.divIcon({className:'gps-marker',html:'<span></span>',iconSize:[22,22],iconAnchor:[11,11]})}).addTo(map).bindTooltip(real?'기록된 GPS 위치':'가상 GPS 위치');
-    $('follow').checked=false; fit();
+    if(!saved){$('follow').checked=false; fit();}
     $('mode').textContent=real?'실제 GPS 기록 재생':'가상 GPS 모드';
     $('route-name').textContent=route.name;
     $('map-note').textContent=real?'실제 GPS 기록 · OpenStreetMap':'예시 좌표로 만든 경로';
@@ -74,8 +75,12 @@ async function loadRoute(id) {
     $('seek').disabled=!real;
     for(const name of ['toggle','reset','fit','speed','recording'])$(name).disabled=false;
     $('loading').hidden=true;$('error').hidden=true;
-    running=true;lastFrame=performance.now();paint();log('route_loaded',{source:route.source});
+    loadedId=id;
+    if(saved){sim.elapsed=Math.min(saved.elapsed,sim.duration);running=saved.running;$('speed').value=saved.speed;$('follow').checked=saved.follow;}
+    else running=true;
+    lastFrame=performance.now();paint();log('route_loaded',{source:route.source});
   } catch(e) { if(ticket!==requestId)return; fail(`기록 로딩 실패: ${e.message}`);$('status').textContent='불러오기 실패';$('recording').disabled=false; }
+  finally { if(ticket===requestId) loadingRoute=false; }
 }
 $('diagnostics').onclick=()=>{
   // Deliberately omit coordinates and filename from exported diagnostics.
@@ -83,6 +88,27 @@ $('diagnostics').onclick=()=>{
   const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
   const a=document.createElement('a');a.href=url;a.download='gps-diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
+function updateOptions(list) {
+  const selected=$('recording').value;
+  $('recording').replaceChildren(new Option('가상 산책',''));
+  for(const item of list) $('recording').append(new Option(`${item.name} · ${item.points.toLocaleString()}개`,item.id));
+  $('recording').value=list.some(item=>item.id===selected)?selected:'';
+}
+async function syncRecordings() {
+  try {
+    if(loadingRoute || document.hidden)return;
+    const list=await getJSON('/api/recordings');
+    if(loadingRoute)return;
+    const fresh=list.filter(item=>!catalog.some(old=>old.id===item.id));
+    const changed=JSON.stringify(list)!==JSON.stringify(catalog);
+    if(changed){updateOptions(list);catalog=list;}
+    const current=list.find(item=>item.id===loadedId);
+    if(current && current.revision!==route?.revision)await loadRoute(loadedId,true);
+    else if(loadedId && !current)await loadRoute('');
+    $('sync-status').textContent=fresh.length?`새 기록 ${fresh.length}개 · 위 목록에서 선택하세요`:`자동 확인 중 · ${list.length}개 기록 · 5초 간격`;
+  }catch(e){$('sync-status').textContent='서버 연결 확인 필요 · 5초 후 재시도';log('sync_error',{message:e.message});}
+  finally{setTimeout(syncRecordings,5000);}
+}
 async function init(){
   try{
     if(document.readyState!=='complete')await new Promise(resolve=>window.addEventListener('load',resolve,{once:true}));
@@ -96,10 +122,11 @@ async function init(){
     $('follow').onchange=()=>{if($('follow').checked)map.panTo(sim.snapshot().position,{animate:false});};
     $('recording').onchange=()=>loadRoute($('recording').value);
     document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();});
-    const list=await getJSON('/api/recordings');
-    for(const item of list){const option=document.createElement('option');option.value=item.id;option.textContent=`${item.name} · ${item.points.toLocaleString()}개`; $('recording').append(option);}
-    $('recording').value=list.length?list[0].id:'';
+    catalog=await getJSON('/api/recordings');
+    updateOptions(catalog);
+    $('recording').value=catalog.length?catalog[0].id:'';
     await loadRoute($('recording').value);
+    setTimeout(syncRecordings, 5000);
     requestAnimationFrame(frame);
   }catch(e){fail(e.message);$('loading').textContent='준비 실패 · 진단 로그를 확인하세요.';}
 }
