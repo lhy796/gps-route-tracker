@@ -2,6 +2,10 @@
 import argparse
 import json
 import math
+import os
+import shutil
+import sys
+import tempfile
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,7 +49,7 @@ def distance(a, b):
 def convert(path):
     points = {}
     stats = Counter()
-    with path.open(errors='replace') as stream:
+    with path.open(encoding='utf-8-sig', errors='replace') as stream:
         for line in stream:
             for raw in line.split('$')[1:]:
                 if not raw.startswith(('GPRMC,', 'GNRMC,')):
@@ -70,19 +74,107 @@ def convert(path):
             'breaks': breaks, 'stats': dict(stats), 'gap_threshold_seconds': 10}
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('files', nargs='+', type=Path)
-    args = parser.parse_args()
-    tracks = [convert(p) for p in args.files]
-    directory = Path(__file__).resolve().parent / 'data'
-    directory.mkdir(mode=0o700, exist_ok=True)
-    target = directory / 'recordings.json'
-    target.write_text(json.dumps(tracks, ensure_ascii=False), encoding='utf-8')
-    target.chmod(0o600)
-    for track in tracks:
-        print(track['name'], 'points=', len(track['samples']), 'segments=', len(track['breaks']), track['stats'])
+SUPPORTED_EXTENSIONS = {'.txt', '.nmea', '.log'}
+
+
+def discover(inputs, recursive=False):
+    files, errors = set(), []
+    for value in inputs:
+        path = Path(value).expanduser()
+        if path.is_file():
+            files.add(path.resolve())
+        elif path.is_dir():
+            candidates = path.rglob('*') if recursive else path.iterdir()
+            matched = [p.resolve() for p in candidates
+                       if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS]
+            files.update(matched)
+            if not matched:
+                errors.append(f'{path}: 변환 대상 파일 없음 (.txt/.nmea/.log)')
+        else:
+            errors.append(f'{path}: 파일 또는 폴더를 찾을 수 없음')
+    return sorted(files), errors
+
+
+def batch_convert(inputs, target, recursive=False):
+    """Stream tracks to a private temporary file, then atomically publish it."""
+    files, errors = discover(inputs, recursive)
+    target = Path(target).expanduser().resolve()
+    if target in files:
+        raise ValueError('출력 경로는 입력 파일과 달라야 합니다.')
+    if not files:
+        return 0, errors, None
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    counts = Counter(p.name for p in files)
+    common = Path(os.path.commonpath([str(p.parent) for p in files]))
+    fd, temporary = tempfile.mkstemp(prefix='.gps-convert-', suffix='.tmp', dir=target.parent)
+    temporary = Path(temporary)
+    success = 0
+    backup = None
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write('[')
+            for index, path in enumerate(files, 1):
+                try:
+                    track = convert(path)
+                except (OSError, ValueError) as exc:
+                    errors.append(f'{path}: {exc}')
+                    print(f'[{index}/{len(files)}] 건너뜀: {path.name}', flush=True)
+                    continue
+                if counts[path.name] > 1:
+                    track['name'] = path.relative_to(common).as_posix()
+                if success:
+                    stream.write(',')
+                json.dump(track, stream, ensure_ascii=False, allow_nan=False)
+                success += 1
+                print(f'[{index}/{len(files)}] 완료: {track["name"]} '
+                      f'({len(track["samples"]):,}개 좌표, {len(track["breaks"])}개 구간)', flush=True)
+            stream.write(']')
+            stream.flush()
+            os.fsync(stream.fileno())
+        if success:
+            if target.exists():
+                backup_fd, backup_name = tempfile.mkstemp(
+                    prefix=target.name + '.backup-', suffix='.bak', dir=target.parent)
+                backup = Path(backup_name)
+                try:
+                    with os.fdopen(backup_fd, 'wb') as dest, target.open('rb') as source:
+                        shutil.copyfileobj(source, dest)
+                        dest.flush()
+                        os.fsync(dest.fileno())
+                except BaseException:
+                    backup.unlink(missing_ok=True)
+                    raise
+            os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return success, errors, backup
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='GPS NMEA 파일/폴더를 웹 재생용 JSON으로 일괄 변환')
+    parser.add_argument('files', nargs='+', type=Path, help='파일 또는 폴더 (여러 개 지정 가능)')
+    parser.add_argument('-r', '--recursive', action='store_true', help='하위 폴더까지 검색')
+    parser.add_argument('-o', '--output', type=Path,
+                        default=Path(__file__).resolve().parent / 'data' / 'recordings.json',
+                        help='출력 JSON 경로 (기본: 프로젝트/data/recordings.json)')
+    args = parser.parse_args(argv)
+    try:
+        success, errors, backup = batch_convert(args.files, args.output, args.recursive)
+    except (OSError, ValueError) as exc:
+        print(f'변환 실패: {exc}', file=sys.stderr)
+        return 1
+    for error in errors:
+        print(f'주의: {error}', file=sys.stderr)
+    if success:
+        print(f'저장 완료: {args.output.expanduser().resolve()} ({success}개 기록)')
+        if backup:
+            print(f'이전 결과 백업: {backup}')
+        if errors:
+            print('일부 파일을 제외하고 저장했습니다. 위 오류를 확인하세요.', file=sys.stderr)
+        return 2 if errors else 0
+    print('변환 가능한 기록이 없습니다. 기존 출력은 유지했습니다.', file=sys.stderr)
+    return 1
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
