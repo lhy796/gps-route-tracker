@@ -20,6 +20,7 @@
 #define BUTTON_PIN_2 2 /* GPIO27: resume */
 #define BUTTON_PIN_3 3 /* GPIO22: pause */
 #define DEBOUNCE_TIME 200U
+#define RECORD_INTERVAL_MS UINT64_C(5000)
 
 static volatile sig_atomic_t stopping = 0;
 static void stop_handler(int signal_number) {
@@ -31,6 +32,8 @@ typedef struct {
     char line[BUFFER_SIZE];
     size_t length;
     bool dropping;
+    bool recorded[2]; /* Independent GGA/RMC cadence; preserve both sentence types. */
+    uint64_t last_recorded_ms[2];
 } NmeaParser;
 
 static int hex_value(unsigned char c) {
@@ -68,15 +71,22 @@ static int write_all(int fd, const char *data, size_t length) {
     return 0;
 }
 
-static int consume(NmeaParser *parser, const char *data, size_t length, int output) {
+static int consume_at(NmeaParser *parser, const char *data, size_t length, int output, uint64_t now_ms) {
     for (size_t i = 0; i < length; ++i) {
         unsigned char c = (unsigned char)data[i];
         if (c == '\n') {
             size_t n = parser->length;
             if (n && parser->line[n - 1] == '\r') --n;
             if (!parser->dropping && valid_sentence(parser->line, n)) {
-                parser->line[n++] = '\n';
-                if (write_all(output, parser->line, n) < 0) return -1;
+                size_t kind = memcmp(parser->line + 3, "GGA", 3) == 0 ? 0 : 1;
+                if (!parser->recorded[kind] ||
+                    (now_ms >= parser->last_recorded_ms[kind] &&
+                     now_ms - parser->last_recorded_ms[kind] >= RECORD_INTERVAL_MS)) {
+                    parser->line[n++] = '\n';
+                    if (write_all(output, parser->line, n) < 0) return -1;
+                    parser->recorded[kind] = true;
+                    parser->last_recorded_ms[kind] = now_ms;
+                }
             }
             parser->length = 0;
             parser->dropping = false;
@@ -190,6 +200,7 @@ int main(int argc, char **argv) {
         stable[i] = candidate[i] = digitalRead(pins[i]);
         changed[i] = (uint32_t)millis();
     }
+    printf("저장 간격: 5초 (GGA/RMC 각각, 최초 문장은 즉시 저장)\n");
     result = EXIT_SUCCESS;
     while (!stopping) {
         uint32_t now = (uint32_t)millis();
@@ -201,7 +212,8 @@ int main(int argc, char **argv) {
             if (state != LOW) continue;
             if (i == 0) { shutdown_requested = true; stopping = 1; break; }
             /* Discard queued/partial data at both pause and resume boundaries. */
-            memset(&parser, 0, sizeof(parser));
+            parser.length = 0;
+            parser.dropping = false; /* Keep the interval across pause/resume. */
             if (tcflush(serial, TCIFLUSH) < 0) { perror("GPS 입력 비우기"); result = EXIT_FAILURE; stopping = 1; break; }
             recording = i == 1;
             if (!recording && fsync(output) < 0) { perror("기록 동기화"); result = EXIT_FAILURE; stopping = 1; break; }
@@ -219,8 +231,16 @@ int main(int argc, char **argv) {
             ssize_t count = read(serial, buffer, sizeof(buffer));
             if (count > 0) {
                 /* Drain serial input even while paused; do not save stale points. */
-                if (recording && consume(&parser, buffer, (size_t)count, output) < 0) {
-                    perror("GPS 로그 쓰기"); result = EXIT_FAILURE; break;
+                if (recording) {
+                    struct timespec now_time;
+                    if (clock_gettime(CLOCK_MONOTONIC, &now_time) < 0) {
+                        perror("기록 간격 시계"); result = EXIT_FAILURE; break;
+                    }
+                    uint64_t now_ms = (uint64_t)now_time.tv_sec * UINT64_C(1000) +
+                                      (uint64_t)now_time.tv_nsec / UINT64_C(1000000);
+                    if (consume_at(&parser, buffer, (size_t)count, output, now_ms) < 0) {
+                        perror("GPS 로그 쓰기"); result = EXIT_FAILURE; break;
+                    }
                 }
             } else if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                 perror("GPS 읽기"); result = EXIT_FAILURE; break;

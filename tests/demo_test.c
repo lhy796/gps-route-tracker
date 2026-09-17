@@ -11,7 +11,40 @@ static size_t sentence(char *out, size_t size, const char *body) {
     return (size_t)n;
 }
 
+/* Advance the clock for legacy parser tests without real waiting. */
+static int consume(NmeaParser *parser, const char *data, size_t length, int output) {
+    static uint64_t tick = 0;
+    tick += RECORD_INTERVAL_MS;
+    return consume_at(parser, data, length, output, tick);
+}
+
+static void test_interval(void) {
+    char line[128], invalid[128];
+    size_t n = sentence(line, sizeof(line), "GPRMC,123520,A,4807.038,N,01131.000,E,0,0,230394,,,A");
+    FILE *file = tmpfile(); assert(file);
+    int fd = fileno(file);
+    NmeaParser parser = {0};
+    assert(consume_at(&parser, line, n, fd, 0) == 0);
+    assert(consume_at(&parser, line, n, fd, 4999) == 0);
+    assert(lseek(fd, 0, SEEK_END) == (off_t)(n - 1));
+    strcpy(invalid, line); invalid[1] = 'X';
+    assert(consume_at(&parser, invalid, n, fd, 5000) == 0);
+    assert(consume_at(&parser, line, n, fd, 5000) == 0);
+    assert(consume_at(&parser, line, n, fd, 5000) == 0);
+    assert(lseek(fd, 0, SEEK_END) == (off_t)(2 * (n - 1)));
+    /* A partially received sentence is timed at completion. */
+    assert(consume_at(&parser, line, 10, fd, 9999) == 0);
+    assert(consume_at(&parser, line + 10, n - 10, fd, 10000) == 0);
+    assert(lseek(fd, 0, SEEK_END) == (off_t)(3 * (n - 1)));
+    /* GGA is not suppressed by a just-recorded RMC. */
+    size_t g = sentence(line, sizeof(line), "GPGGA,123520,4807.038,N,01131.000,E,1,08,0.9,0,M,0,M,,");
+    assert(consume_at(&parser, line, g, fd, 10000) == 0);
+    assert(lseek(fd, 0, SEEK_END) == (off_t)(3 * (n - 1) + g - 1));
+    fclose(file);
+}
+
 int main(void) {
+    test_interval();
     char a[128], b[128], bad[128], data[4096];
     size_t an = sentence(a, sizeof(a), "GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
     size_t bn = sentence(b, sizeof(b), "GNRMC,123520,A,4807.038,N,01131.000,E,0,0,230394,,,A");
