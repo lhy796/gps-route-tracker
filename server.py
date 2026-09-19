@@ -53,12 +53,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(track)
             return self.send_json(ROUTE)
         # Serve only the app's explicit assets, never project files or logs.
-        if path not in ("/", "/index.html", "/style.css", "/app.js", "/simulation.mjs", "/favicon.svg"):
+        if path not in ("/", "/index.html", "/history.html", "/memories.html", "/settings.html", "/style.css", "/app.js", "/simulation.mjs", "/favicon.svg", "/personal.js", "/personal.css", "/personal-store.mjs", "/vendor/exifr.mjs", "/vendor/exifr-LICENSE.txt"):
             return self.send_error(404)
         super().do_GET()
 
     def do_HEAD(self):
-        if urlsplit(self.path).path not in ("/", "/index.html", "/style.css", "/app.js", "/simulation.mjs", "/favicon.svg"):
+        if urlsplit(self.path).path not in ("/", "/index.html", "/history.html", "/memories.html", "/settings.html", "/style.css", "/app.js", "/simulation.mjs", "/favicon.svg", "/personal.js", "/personal.css", "/personal-store.mjs", "/vendor/exifr.mjs", "/vendor/exifr-LICENSE.txt"):
             return self.send_error(404)
         super().do_HEAD()
 
