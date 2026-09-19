@@ -22,13 +22,13 @@ cd gps-route-tracker
 bash scripts/setup-pi.sh
 ```
 
-**정상:** 환경 정보, Python 테스트 `OK`, `웹 준비 완료`가 나옵니다. 웹 실행에는 WiringPi, Node.js, pip, 가상환경이 필요 없습니다. Debian의 시스템 Python에 pip 패키지를 설치하지 않습니다. `setup-pi.sh`는 환경과 코드를 검사하고, `--with-gps`를 지정한 경우에만 C 실행 파일도 빌드합니다. OS 패키지나 권한을 자동 변경하지 않습니다.
+**정상:** 환경 정보, Python 테스트 `OK`, `웹 준비 완료`가 나옵니다. 웹 실행에는 WiringPi와 Node.js가 필요 없습니다. `setup-pi.sh`가 프로젝트 전용 `.venv`를 생성하며 모든 Python 실행 스크립트가 이를 사용합니다. Debian의 시스템 Python에 pip 패키지를 설치하지 않습니다. `setup-pi.sh`는 환경과 코드를 검사하고, `--with-gps`를 지정한 경우에만 C 실행 파일도 빌드합니다. OS 패키지나 권한을 자동 변경하지 않습니다.
 
 Git/Python이 설치되지 않은 경우에만:
 
 ```sh
 sudo apt update
-sudo apt install -y git python3
+sudo apt install -y git python3 python3-venv
 ```
 
 ## 2. 웹 실행
@@ -88,7 +88,7 @@ Pi에서 파일을 변환합니다. 이미 실행 중인 웹 서버는 그대로
 
 ```sh
 cd ~/gps-route-tracker
-python3 import_gps.py ~/gps-input/20260119_100709.txt ~/gps-input/20260119_223824.txt
+.venv/bin/python import_gps.py ~/gps-input/20260119_100709.txt ~/gps-input/20260119_223824.txt
 ```
 
 서버가 아직 실행 중이 아니면 2단계 방법으로 실행하세요. 잠시 기다리면 웹 목록에서 두 파일을 선택할 수 있습니다. 변환 명령은 전달한 파일 목록으로 재생 목록을 교체합니다. 서버와 웹 화면이 각각 5초 간격으로 변경을 확인하므로 변환 후 서버 재시작은 필요 없습니다.
@@ -130,7 +130,7 @@ GPIO 접근 권한도 별도로 필요할 수 있습니다. 빌드 성공이 USB
 기록 후에는 웹 목록에서 새 파일을 선택하면 됩니다. 자동 감지 대상 밖의 파일만 아래처럼 수동으로 변환합니다.
 
 ```sh
-python3 import_gps.py gps-logs/YYYYMMDD/실제파일명.nmea
+.venv/bin/python import_gps.py gps-logs/YYYYMMDD/실제파일명.nmea
 bash scripts/run-web.sh
 ```
 

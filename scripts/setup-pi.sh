@@ -13,15 +13,15 @@ if ! command -v python3 >/dev/null; then
   echo 'Python 필요: sudo apt update && sudo apt install -y python3' >&2
   exit 1
 fi
-python3 - <<'PY'
+bash scripts/setup-env.sh
+.venv/bin/python -B - <<'PY'
 import platform, sys
 if sys.version_info < (3, 9):
     raise SystemExit('Python 3.9 이상이 필요합니다. OS/Python 버전을 확인하세요.')
 print('환경:', platform.system(), platform.machine(), '| Python', platform.python_version())
 PY
 mkdir -p logs
-python3 -m py_compile server.py import_gps.py
-python3 -m unittest discover -s tests -p 'test_*.py'
+.venv/bin/python -B -m unittest discover -s tests -p 'test_*.py'
 if "$with_gps"; then
   if [[ "$(uname -s)" != Linux ]]; then
     echo 'C GPS 장비 빌드는 Raspberry Pi Linux에서 실행하세요.' >&2; exit 1

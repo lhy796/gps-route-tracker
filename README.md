@@ -2,6 +2,23 @@
 
 라즈베리파이 4와 Mac에서 실행하는 웹 앱입니다. GPS 기록 재생과 현재 기기 위치, 북마크, 촬영 위치별 사진을 제공합니다.
 
+## Python 가상환경에서 실행
+
+Mac과 Pi 모두 프로젝트 전용 `.venv`를 사용합니다. Python 패키지를 시스템에 설치하지 않습니다. 소스·GPS 파일·브라우저 저장소는 기존 위치에 유지되며, venv는 OS나 프로세스를 격리하지 않습니다. 현재 Python 의존성은 표준 라이브러리뿐입니다.
+
+```sh
+bash scripts/setup-env.sh
+bash scripts/run-web.sh
+# GPS 변환도 가상환경 Python으로 실행
+.venv/bin/python import_gps.py /path/to/gps-input
+# Python 테스트
+.venv/bin/python -B -m unittest discover -s tests
+```
+
+`run-web.sh`는 `.venv`가 없으면 중단하며 시스템 Python으로 대체 실행하지 않습니다. 직접 명령을 입력할 때는 `source .venv/bin/activate` 후 `python`을 사용하고, 종료 시 `deactivate`합니다. 활성화 없이 위 스크립트를 실행해도 됩니다. `.venv`는 Git에서 제외하며 다른 Mac/Pi로 복사하지 말고 각 장치에서 다시 생성하세요. Debian에서 venv 생성에 실패하면 `sudo apt install python3-venv`로 OS 제공 패키지를 설치한 뒤 재시도합니다.
+
+정상 확인: ` .venv/bin/python -c 'import sys; print(sys.executable); print(sys.prefix != sys.base_prefix)' ` 결과 경로가 이 프로젝트의 `.venv/bin/python`이고 마지막 줄은 `True`입니다. 오류 시 이 출력, 실행 명령, 터미널 오류와 `logs/server.log`를 확인하세요.
+
 ## 라즈베리파이 빠른 실행
 
 사용자 장비: Debian 13.3 (trixie) / aarch64 / Python 3.13.5.
@@ -43,6 +60,7 @@ Pi 자체 브라우저에서 `http://127.0.0.1:8000`을 엽니다. **다른 컴�
 
 ```sh
 git pull --ff-only
+bash scripts/setup-env.sh
 # 실행 중인 웹 서버 터미널에서 Ctrl+C 후
 bash scripts/run-web.sh
 ```
@@ -59,16 +77,16 @@ Python 3.9 이상만 있으면 되고 추가 패키지는 필요 없습니다. `
 
 ```sh
 # 지정한 폴더의 .txt / .nmea / .log 변환
-python3 import_gps.py ~/gps-input
+.venv/bin/python import_gps.py ~/gps-input
 
 # 하위 폴더까지 모두 변환
-python3 import_gps.py ~/gps-input --recursive
+.venv/bin/python import_gps.py ~/gps-input --recursive
 
 # Mac에서 변환한 뒤 Pi로 옮길 JSON 생성
-python3 import_gps.py '/Users/limhoeyeong/Desktop/gpsData' -r -o ~/Desktop/recordings.json
+.venv/bin/python import_gps.py '/Users/limhoeyeong/Desktop/gpsData' -r -o ~/Desktop/recordings.json
 
 # 여러 파일·폴더를 한 번에 지정
-python3 import_gps.py ~/gps-input ~/other-gps/file.txt -r
+.venv/bin/python import_gps.py ~/gps-input ~/other-gps/file.txt -r
 ```
 
 - 결과: 기본 `data/recordings.json`에 파일별 기록을 묶어서 저장합니다. `-o`로 원하는 경로를 지정할 수 있습니다.
@@ -85,8 +103,8 @@ python3 import_gps.py ~/gps-input ~/other-gps/file.txt -r
 현재 앱은 가상 산책과 실제 NMEA 기록 재생을 모두 지원합니다. 아래 이전 1단계 설명은 가상 모드 기준입니다.
 
 ```sh
-python3 import_gps.py /path/to/first.txt /path/to/second.txt
-python3 server.py
+.venv/bin/python import_gps.py /path/to/first.txt /path/to/second.txt
+bash scripts/run-web.sh
 ```
 
 이번 버전으로 처음 업데이트할 때만 서버를 재시작하고 브라우저를 새로고침하세요. 이후 기록 변경은 자동 반영됩니다. `http://127.0.0.1:8000/history.html` 상단에서 파일을 선택합니다. 실제 기록은 기본 300배속이며 슬라이더로 원하는 시점에 이동할 수 있습니다. 화면 시각은 한국시간입니다.
@@ -226,7 +244,7 @@ cd gps-route-tracker
    git rev-parse HEAD
    git pull --ff-only origin main
    python3 -m py_compile server.py
-   python3 server.py --host 0.0.0.0
+   bash scripts/run-web.sh --host 0.0.0.0
    ```
 
    `git status --short`에 변경 파일이 나오면 먼저 보관하거나 커밋하세요. 업데이트나 검사가 실패하면 다음 명령으로 넘어가지 말고 오류를 해결합니다.
@@ -242,7 +260,7 @@ cd gps-route-tracker
 
    ```sh
    git switch --detach PREVIOUS_COMMIT
-   python3 server.py --host 0.0.0.0
+   bash scripts/run-web.sh --host 0.0.0.0
    ```
 
    수정된 버전을 받을 때는 서버 종료 후 `git switch main`과 업데이트 절차를 다시 실행합니다. 이 복구 절차는 현재 코드에 대한 것이며, 향후 DB 구조를 변경할 때는 데이터 백업과 복구 계획도 필요합니다.
@@ -271,7 +289,7 @@ python3 --version
 위 폴더에서 실행합니다.
 
 ```sh
-python3 server.py
+bash scripts/run-web.sh
 ```
 
 **정상:** `GPS demo: http://127.0.0.1:8000 · mode=simulation` 로그가 나타나고 터미널이 실행 상태로 남습니다. 브라우저에서 <http://127.0.0.1:8000>을 엽니다. 종료는 터미널에서 `Ctrl+C`입니다.
@@ -285,7 +303,7 @@ tail -n 80 logs/server.log
 포트 충돌(`Address already in use`)이라면 다른 포트로 실행하고 주소도 바꿉니다.
 
 ```sh
-python3 server.py --port 8001
+bash scripts/run-web.sh --port 8001
 ```
 
 접속 주소: <http://127.0.0.1:8001>
@@ -331,7 +349,7 @@ curl -i http://127.0.0.1:8000/api/route
 ```sh
 cd ~/gps-route-tracker
 python3 --version
-python3 server.py --host 0.0.0.0
+bash scripts/run-web.sh --host 0.0.0.0
 ```
 
 `--host 0.0.0.0`은 같은 네트워크의 다른 기기에서도 접속하도록 합니다. 주소창에 `0.0.0.0`을 입력하는 것은 아닙니다. 가정 내 신뢰하는 네트워크에서 쓰는 개발 서버입니다.
