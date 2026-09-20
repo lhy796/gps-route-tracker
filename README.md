@@ -19,6 +19,10 @@ bash scripts/run-web.sh
 
 정상 확인: ` .venv/bin/python -c 'import sys; print(sys.executable); print(sys.prefix != sys.base_prefix)' ` 결과 경로가 이 프로젝트의 `.venv/bin/python`이고 마지막 줄은 `True`입니다. 오류 시 이 출력, 실행 명령, 터미널 오류와 `logs/server.log`를 확인하세요.
 
+## Pi에서 수집, Jetson Nano에서 웹 서버 실행
+
+Raspberry Pi의 C 기록기가 GPS를 파일로 저장하고, Jetson Nano B01이 SSH로 파일을 받아 웹 서버에서 제공합니다. 장치의 Python 버전과 접속 주소 확인, 동기화·서버 실행·검증 방법은 [Jetson 서버 안내](docs/jetson-server.md)를 따르세요. 현재 위치는 웹을 여는 기기의 위치입니다.
+
 ## 라즈베리파이 빠른 실행
 
 사용자 장비: Debian 13.3 (trixie) / aarch64 / Python 3.13.5.
