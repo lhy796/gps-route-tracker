@@ -77,6 +77,13 @@ def convert(path):
 SUPPORTED_EXTENSIONS = {'.txt', '.nmea', '.log'}
 
 
+def unlink_if_present(path):
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def discover(inputs, recursive=False):
     files, errors = set(), []
     for value in inputs:
@@ -142,11 +149,11 @@ def batch_convert(inputs, target, recursive=False):
                         dest.flush()
                         os.fsync(dest.fileno())
                 except BaseException:
-                    backup.unlink(missing_ok=True)
+                    unlink_if_present(backup)
                     raise
             os.replace(temporary, target)
     finally:
-        temporary.unlink(missing_ok=True)
+        unlink_if_present(temporary)
     return success, errors, backup
 
 

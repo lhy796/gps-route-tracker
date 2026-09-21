@@ -13,7 +13,7 @@ python3 --version
 command -v rsync
 ```
 
-이 프로젝트는 **Python 3.9 이상**을 요구합니다. NVIDIA의 JetPack 4 계열 Jetson Nano 이미지는 Ubuntu 18.04 기반일 수 있으므로, 장치의 실제 Python 버전을 확인해야 합니다. `python3`가 3.9 미만이면 현재 `setup-env.sh`/서버를 그대로 실행할 수 없습니다. `venv`는 기존 Python 버전을 올리지 않습니다. OS·Python 결과를 확인한 후 장치에 맞는 Python 실행 방법을 결정하세요. Python 3.9 이상이 이미 있으면 아래 단계로 진행합니다. 기본 `python3`가 오래됐지만 `python3.9` 같은 새 실행 파일이 별도로 있다면 `GPS_PYTHON=python3.9 bash scripts/setup-env.sh`로 Jetson 전용 `.venv`를 생성할 수 있습니다.
+확인된 Jetson 환경은 **Ubuntu 18.04.6 / aarch64 / Python 3.6.9**입니다. 서버와 GPS 변환기의 Python 3.6 호환 코드를 사용하도록 저장소를 갱신했습니다. 시스템 Python은 바꾸지 않고 Jetson의 `python3`로 프로젝트 전용 `.venv`를 만듭니다. 별도 `pip` 패키지는 필요 없습니다. Python 3.6은 공식 지원이 종료됐으므로 이 구성은 집 내부망의 데모용으로 제한하고 인터넷에 공개하지 마세요. 장기 운영에는 Jetson에서 지원되는 새 Python 런타임이나 다른 서버 OS가 필요합니다.
 
 ## 2. Jetson에서 코드 준비
 
@@ -23,7 +23,10 @@ command -v rsync
 git clone git@github.com:lhy796/gps-route-tracker.git ~/gps-route-tracker
 cd ~/gps-route-tracker
 bash scripts/setup-env.sh
+.venv/bin/python --version
 ```
+
+정상: `.venv/bin/python --version`에 `Python 3.6.9`가 표시되고 `setup-env.sh`에서 `가상환경 Python:` 경로가 나옵니다. 가상환경 생성 중 `ensurepip` 또는 `venv` 오류가 나면 Jetson에서 `sudo apt install python3-venv`를 실행한 뒤 부분 생성된 `.venv`를 다른 이름으로 보관하고 재시도하세요. 저장소에 OS 패키지를 자동 설치하는 스크립트는 없습니다.
 
 이미 복제한 저장소라면 `cd ~/gps-route-tracker` 후 `git pull --ff-only`와 `bash scripts/setup-env.sh`를 실행하세요. `.venv`는 Mac/Pi에서 복사하지 말고 Jetson에서 새로 만듭니다. 기록을 Jetson의 저장소에 복사할 때는 `data/recordings.json`이나 `gps-logs/`를 Git에 추가하지 마세요.
 

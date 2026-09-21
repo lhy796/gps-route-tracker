@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Local GPS demo server. Python 3.9+, no third-party dependencies."""
+"""Local GPS demo server. Python 3.6+, no third-party dependencies."""
 import argparse
 import json
 import logging
 import threading
 from recording_store import RecordingStore
 from logging.handlers import RotatingFileHandler
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from socketserver import ThreadingMixIn
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
@@ -32,9 +33,16 @@ ROUTE = {
 
 STORE = RecordingStore(ROOT)
 
+
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+
+
 class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(PUBLIC), **kwargs)
+    def translate_path(self, path):
+        # Static paths are checked against the explicit allowlist in do_GET/HEAD.
+        # Python 3.6 does not support SimpleHTTPRequestHandler(directory=).
+        return str(PUBLIC / urlsplit(path).path.lstrip("/"))
 
     def do_GET(self):
         path = urlsplit(self.path).path

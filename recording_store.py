@@ -24,7 +24,9 @@ class RecordingStore:
             try:
                 if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
                     continue
-                if not path.resolve().is_relative_to(self.root.resolve()):
+                try:
+                    path.resolve().relative_to(self.root.resolve())
+                except ValueError:
                     continue
                 stat = path.stat()
                 signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)

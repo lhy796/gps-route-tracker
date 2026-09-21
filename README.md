@@ -21,7 +21,7 @@ bash scripts/run-web.sh
 
 ## Pi에서 수집, Jetson Nano에서 웹 서버 실행
 
-Raspberry Pi의 C 기록기가 GPS를 파일로 저장하고, Jetson Nano B01이 SSH로 파일을 받아 웹 서버에서 제공합니다. 장치의 Python 버전과 접속 주소 확인, 동기화·서버 실행·검증 방법은 [Jetson 서버 안내](docs/jetson-server.md)를 따르세요. 현재 위치는 웹을 여는 기기의 위치입니다.
+Raspberry Pi의 C 기록기가 GPS를 파일로 저장하고, Jetson Nano B01(Ubuntu 18.04.6, Python 3.6.9)이 SSH로 파일을 받아 웹 서버에서 제공합니다. 환경 생성, 동기화·서버 실행·검증 방법은 [Jetson 서버 안내](docs/jetson-server.md)를 따르세요. 현재 위치는 웹을 여는 기기의 위치입니다.
 
 ## 라즈베리파이 빠른 실행
 
@@ -77,7 +77,7 @@ bash scripts/run-web.sh
 
 ## GPS 텍스트 파일 일괄 변환
 
-Python 3.9 이상만 있으면 되고 추가 패키지는 필요 없습니다. `import_gps.py` 파일 하나만 다른 폴더로 복사해서 사용해도 됩니다. 원본은 수정하지 않습니다.
+Python 3.6 이상만 있으면 되고 추가 패키지는 필요 없습니다. `import_gps.py` 파일 하나만 다른 폴더로 복사해서 사용해도 됩니다. 원본은 수정하지 않습니다.
 
 ```sh
 # 지정한 폴더의 .txt / .nmea / .log 변환
@@ -275,7 +275,7 @@ Pi의 수동 실행과 GPS 수신이 안정화된 다음, 서비스 자동 시�
 
 ## 1. 준비 확인
 
-Python 3.9 이상과 최신 브라우저가 필요합니다. 별도 pip/npm 설치는 없습니다. 브라우저가 Leaflet과 지도 배경을 내려받으므로 인터넷 연결이 필요합니다.
+Python 3.6 이상과 최신 브라우저가 필요합니다. 별도 pip/npm 설치는 없습니다. 브라우저가 Leaflet과 지도 배경을 내려받으므로 인터넷 연결이 필요합니다.
 
 ### 실행 명령 — 현재 Mac
 
@@ -284,7 +284,7 @@ cd '/Users/limhoeyeong/Documents/ChatGPT/개인 프로젝트/gps-route-tracker'
 python3 --version
 ```
 
-**정상:** `Python 3.9` 이상 버전이 표시됩니다.
+**정상:** `Python 3.6` 이상 버전이 표시됩니다.
 
 **오류 시 수집:** 실행한 명령과 터미널의 오류 전문. `python3`가 없으면 Python 설치가 먼저 필요합니다.
 

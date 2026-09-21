@@ -8,9 +8,8 @@ if ! command -v "$python_binary" >/dev/null; then
   echo "Python 실행 파일을 찾지 못했습니다: $python_binary" >&2
   exit 1
 fi
-if ! "$python_binary" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'; then
-  echo "Python 3.9 이상이 필요합니다: $python_binary" >&2
-  echo '3.9 이상이 별도로 설치돼 있다면 GPS_PYTHON=python3.9 bash scripts/setup-env.sh를 사용하세요.' >&2
+if ! "$python_binary" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)'; then
+  echo "Python 3.6 이상이 필요합니다: $python_binary" >&2
   exit 1
 fi
 if [[ ! -e .venv ]]; then
@@ -26,8 +25,8 @@ if [[ ! -x .venv/bin/python ]]; then
 fi
 .venv/bin/python -B - <<'PYTHON'
 import sys
-if sys.version_info < (3, 9):
-    raise SystemExit('Python 3.9 이상이 필요합니다.')
+if sys.version_info < (3, 6):
+    raise SystemExit('Python 3.6 이상이 필요합니다.')
 if sys.prefix == sys.base_prefix:
     raise SystemExit('격리된 venv Python이 아닙니다.')
 print('가상환경 Python:', sys.executable)
